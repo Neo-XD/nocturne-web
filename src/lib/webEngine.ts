@@ -32,38 +32,11 @@ import {
 	fetchOAuthUserPlaylists
 } from './oauth';
 import { openLoginModal } from './loginModal.svelte';
+import { registerWebListener, emitWebEvent } from './web/eventBus';
+import { webGetLyrics } from './web/lyrics';
+import { triggerTrackDownload, triggerPlaylistDownload } from './web/downloads';
 
-// ---------------------------------------------------------------------------
-// Web Event Bus (replaces Tauri event system)
-// ---------------------------------------------------------------------------
-const listeners = new Map<string, Set<(e: { payload: any }) => void>>();
-
-export function registerWebListener<T>(
-	event: string,
-	handler: (e: { payload: T }) => void
-): Promise<UnlistenFn> {
-	if (!listeners.has(event)) {
-		listeners.set(event, new Set());
-	}
-	const set = listeners.get(event)!;
-	set.add(handler as any);
-	return Promise.resolve(() => {
-		set.delete(handler as any);
-	});
-}
-
-export function emitWebEvent(event: string, payload: any): void {
-	const set = listeners.get(event);
-	if (set) {
-		for (const fn of set) {
-			try {
-				fn({ payload });
-			} catch (e) {
-				console.error(`Error in web event handler for ${event}:`, e);
-			}
-		}
-	}
-}
+export { registerWebListener, emitWebEvent, webGetLyrics };
 
 // ---------------------------------------------------------------------------
 // Hybrid YouTube IFrame & HTML5 Web Audio Playback Engine
@@ -93,12 +66,25 @@ function loadYouTubeIframeApi(): Promise<void> {
 	return ytApiPromise;
 }
 
+const PLAYER_STATE_KEY = 'nocturne_player_state_v1';
+const MAX_PERSISTED_QUEUE_ITEMS = 200;
+const POSITION_PERSIST_INTERVAL_MS = 3000;
+
+interface PersistedPlayerState {
+	queue: QueueState;
+	now: NowPlaying | null;
+	position: number;
+	duration: number;
+	volume: number;
+}
+
 class WebAudioEngine {
 	private audio: HTMLAudioElement | null = null;
 	private ytPlayer: any = null;
 	private ytReady = false;
 	private ytInitPromise: Promise<any> | null = null;
-	private progressInterval: any = null;
+	private progressInterval: ReturnType<typeof setInterval> | null = null;
+	private lastPositionPersistAt = 0;
 
 	public queue: QueueState = {
 		items: [],
@@ -117,6 +103,8 @@ class WebAudioEngine {
 
 	constructor() {
 		if (typeof window !== 'undefined') {
+			this.restoreState();
+
 			this.audio = new Audio();
 			this.audio.preload = 'auto';
 			this.audio.volume = this.volume / 100;
@@ -124,24 +112,29 @@ class WebAudioEngine {
 			this.audio.addEventListener('timeupdate', () => {
 				if (this.activeMode !== 'audio' || !this.audio) return;
 				this.position = this.audio.currentTime;
-				emitWebEvent('position', this.position);
+				emitWebEvent('position', { position: this.position });
+				this.updateMediaSessionPositionState();
+				this.persistPositionThrottled();
 			});
 
 			this.audio.addEventListener('durationchange', () => {
 				if (this.activeMode !== 'audio' || !this.audio || !Number.isFinite(this.audio.duration)) return;
 				this.duration = this.audio.duration;
-				emitWebEvent('duration', this.duration);
+				emitWebEvent('duration', { duration: this.duration });
+				this.updateMediaSessionPositionState();
 			});
 
 			this.audio.addEventListener('loadedmetadata', () => {
 				if (this.activeMode !== 'audio' || !this.audio || !Number.isFinite(this.audio.duration)) return;
 				this.duration = this.audio.duration;
-				emitWebEvent('duration', this.duration);
+				emitWebEvent('duration', { duration: this.duration });
+				this.updateMediaSessionPositionState();
 			});
 
 			this.audio.addEventListener('play', () => {
 				if (this.activeMode !== 'audio') return;
 				this.paused = false;
+				this.updateMediaSessionPlaybackState('playing');
 				emitWebEvent('playback-state', 'playing');
 				this.startProgressTicker();
 			});
@@ -149,7 +142,9 @@ class WebAudioEngine {
 			this.audio.addEventListener('pause', () => {
 				if (this.activeMode !== 'audio') return;
 				this.paused = true;
+				this.updateMediaSessionPlaybackState('paused');
 				emitWebEvent('playback-state', 'paused');
+				this.persistState();
 			});
 
 			this.audio.addEventListener('ended', () => {
@@ -160,14 +155,129 @@ class WebAudioEngine {
 			this.audio.addEventListener('error', (e) => {
 				if (this.activeMode !== 'audio') return;
 				console.warn('HTML5 Audio playback error:', e);
-				emitWebEvent('playback-error', 'Playback stream error. Skipping to next track...');
+				emitWebEvent('playback-error', {
+					message: 'Playback stream error. Skipping to next track...'
+				});
 				setTimeout(() => this.nextTrack(), 1500);
 			});
 
 			this.setupMediaSession();
+			if (this.now) {
+				const currentItem = this.queue.items[this.queue.currentIndex];
+				if (currentItem) this.updateMediaSessionMetadata(currentItem);
+				this.updateMediaSessionPlaybackState('paused');
+				this.updateMediaSessionPositionState();
+			}
 			// Preload YouTube Iframe API in the background
 			loadYouTubeIframeApi().catch(() => {});
 		}
+	}
+
+	private restoreState(): void {
+		if (typeof localStorage === 'undefined') return;
+		try {
+			const raw = localStorage.getItem(PLAYER_STATE_KEY);
+			if (!raw) return;
+			const parsed = JSON.parse(raw) as Partial<PersistedPlayerState>;
+			if (typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)) {
+				this.volume = Math.max(0, Math.min(100, parsed.volume));
+			}
+			if (parsed.queue && Array.isArray(parsed.queue.items)) {
+				const safeIndex =
+					typeof parsed.queue.currentIndex === 'number' &&
+					parsed.queue.currentIndex >= 0 &&
+					parsed.queue.currentIndex < parsed.queue.items.length
+						? parsed.queue.currentIndex
+						: 0;
+				this.queue = {
+					items: parsed.queue.items,
+					currentIndex: safeIndex,
+					shuffle: Boolean(parsed.queue.shuffle),
+					repeat:
+						parsed.queue.repeat === 'all' || parsed.queue.repeat === 'one'
+							? parsed.queue.repeat
+							: 'off',
+					sourceName: parsed.queue.sourceName ?? null
+				};
+			}
+			if (parsed.now && typeof parsed.now.videoId === 'string') {
+				this.now = parsed.now;
+			}
+			if (typeof parsed.position === 'number' && Number.isFinite(parsed.position) && parsed.position >= 0) {
+				this.position = parsed.position;
+			}
+			if (typeof parsed.duration === 'number' && Number.isFinite(parsed.duration) && parsed.duration > 0) {
+				this.duration = parsed.duration;
+			}
+		} catch (e) {
+			console.warn('Failed to restore player state:', e);
+		}
+	}
+
+	public persistState(): void {
+		if (typeof localStorage === 'undefined') return;
+		try {
+			// Cap persisted queue size to avoid hitting localStorage quota limits.
+			let items = this.queue.items;
+			let currentIndex = this.queue.currentIndex;
+			if (items.length > MAX_PERSISTED_QUEUE_ITEMS) {
+				const start = Math.max(
+					0,
+					Math.min(currentIndex - 20, items.length - MAX_PERSISTED_QUEUE_ITEMS)
+				);
+				items = items.slice(start, start + MAX_PERSISTED_QUEUE_ITEMS);
+				currentIndex = Math.max(0, Math.min(currentIndex - start, items.length - 1));
+			}
+			const snapshot: PersistedPlayerState = {
+				queue: {
+					...this.queue,
+					items,
+					currentIndex
+				},
+				now: this.now,
+				position: this.position,
+				duration: this.duration,
+				volume: this.volume
+			};
+			localStorage.setItem(PLAYER_STATE_KEY, JSON.stringify(snapshot));
+			this.lastPositionPersistAt = Date.now();
+		} catch (e) {
+			console.warn('Failed to persist player state:', e);
+		}
+	}
+
+	private persistPositionThrottled(): void {
+		if (Date.now() - this.lastPositionPersistAt >= POSITION_PERSIST_INTERVAL_MS) {
+			this.persistState();
+		}
+	}
+
+	private updateMediaSessionPlaybackState(state: 'playing' | 'paused' | 'none'): void {
+		if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+			try {
+				navigator.mediaSession.playbackState = state;
+			} catch {}
+		}
+	}
+
+	private updateMediaSessionPositionState(): void {
+		if (
+			typeof navigator === 'undefined' ||
+			!('mediaSession' in navigator) ||
+			typeof navigator.mediaSession.setPositionState !== 'function'
+		) {
+			return;
+		}
+		if (!Number.isFinite(this.duration) || this.duration <= 0) return;
+		const clampedPos = Math.max(0, Math.min(this.position, this.duration));
+		if (!Number.isFinite(clampedPos)) return;
+		try {
+			navigator.mediaSession.setPositionState({
+				duration: this.duration,
+				playbackRate: 1,
+				position: clampedPos
+			});
+		} catch {}
 	}
 
 	private setupMediaSession() {
@@ -249,19 +359,24 @@ class WebAudioEngine {
 							resolve(this.ytPlayer);
 						},
 						onStateChange: (event: any) => {
+							if (this.activeMode !== 'youtube') return;
 							// 1 = playing, 2 = paused, 0 = ended, 3 = buffering
 							if (event.data === 1) {
 								this.paused = false;
+								this.updateMediaSessionPlaybackState('playing');
 								emitWebEvent('playback-state', 'playing');
 								this.startProgressTicker();
 							} else if (event.data === 2) {
 								this.paused = true;
+								this.updateMediaSessionPlaybackState('paused');
 								emitWebEvent('playback-state', 'paused');
+								this.persistState();
 							} else if (event.data === 0) {
 								this.handleTrackEnded();
 							}
 						},
 						onError: (err: any) => {
+							if (this.activeMode !== 'youtube') return;
 							console.warn('YouTube IFrame player error:', err);
 							if (this.now) {
 								this.fallbackToAudioElement(this.now.videoId, this.now.title);
@@ -289,26 +404,26 @@ class WebAudioEngine {
 					const dur = this.ytPlayer.getDuration();
 					if (typeof cur === 'number' && Number.isFinite(cur) && cur >= 0) {
 						this.position = cur;
-						emitWebEvent('position', cur);
 						emitWebEvent('position', { position: cur });
 					}
 					if (typeof dur === 'number' && Number.isFinite(dur) && dur > 0) {
 						this.duration = dur;
-						emitWebEvent('duration', dur);
 						emitWebEvent('duration', { duration: dur });
 					}
+					this.updateMediaSessionPositionState();
+					this.persistPositionThrottled();
 				} catch {}
 			} else if (this.activeMode === 'audio' && this.audio) {
 				if (Number.isFinite(this.audio.currentTime)) {
 					this.position = this.audio.currentTime;
-					emitWebEvent('position', this.position);
 					emitWebEvent('position', { position: this.position });
 				}
 				if (Number.isFinite(this.audio.duration) && this.audio.duration > 0) {
 					this.duration = this.audio.duration;
-					emitWebEvent('duration', this.duration);
 					emitWebEvent('duration', { duration: this.duration });
 				}
+				this.updateMediaSessionPositionState();
+				this.persistPositionThrottled();
 			}
 		}, 250);
 	}
@@ -339,6 +454,7 @@ class WebAudioEngine {
 			if (toAdd.length > 0) {
 				this.queue.items = [...this.queue.items, ...toAdd];
 				emitWebEvent('queue-changed', this.queue);
+				this.persistState();
 			}
 		} catch (e) {
 			console.debug('Failed to fill radio queue:', e);
@@ -379,7 +495,7 @@ class WebAudioEngine {
 		}
 	}
 
-	private async loadAndStreamTrack(item: SongItem): Promise<void> {
+	private async loadAndStreamTrack(item: SongItem, startAt = 0): Promise<void> {
 		if (this.abortController) {
 			this.abortController.abort();
 		}
@@ -403,9 +519,9 @@ class WebAudioEngine {
 		emitWebEvent('now-playing', this.now);
 		this.updateMediaSessionMetadata(item);
 
-		// Reset position and set duration if item has duration
-		this.position = 0;
-		emitWebEvent('position', { position: 0 });
+		// Reset position (or seek to restored offset) and set duration if item has duration
+		this.position = startAt > 0 ? startAt : 0;
+		emitWebEvent('position', { position: this.position });
 		if (item.duration) {
 			const parts = item.duration.split(':').map(Number);
 			if (parts.length === 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
@@ -416,6 +532,7 @@ class WebAudioEngine {
 				emitWebEvent('duration', { duration: this.duration });
 			}
 		}
+		this.persistState();
 
 		// Try YouTube IFrame Player first (runs directly in user browser, zero bot checks, plays all songs)
 		try {
@@ -426,9 +543,15 @@ class WebAudioEngine {
 					this.audio.src = '';
 				}
 				this.activeMode = 'youtube';
-				this.ytPlayer.loadVideoById(item.video_id);
+				if (startAt > 0) {
+					this.ytPlayer.loadVideoById({ videoId: item.video_id, startSeconds: startAt });
+				} else {
+					this.ytPlayer.loadVideoById(item.video_id);
+				}
 				this.ytPlayer.playVideo();
 				this.paused = false;
+				this.updateMediaSessionPlaybackState('playing');
+				this.updateMediaSessionPositionState();
 				this.startProgressTicker();
 				emitWebEvent('playback-state', 'playing');
 				return;
@@ -438,49 +561,71 @@ class WebAudioEngine {
 		}
 
 		// Fallback to HTML5 audio via /api/stream
-		await this.fallbackToAudioElement(item.video_id, item.title);
+		await this.fallbackToAudioElement(item.video_id, item.title, startAt);
 	}
 
-	private async fallbackToAudioElement(videoId: string, title?: string): Promise<void> {
+	private async fallbackToAudioElement(
+		videoId: string,
+		title?: string,
+		startAt = 0
+	): Promise<void> {
 		if (!this.audio) return;
 		try {
 			this.activeMode = 'audio';
 			const apiBase = getApiBaseUrl();
 			const streamUrl = `${apiBase}/api/stream?id=${encodeURIComponent(videoId)}`;
 			this.audio.src = streamUrl;
+			if (startAt > 0) {
+				this.audio.currentTime = startAt;
+			}
 			await this.audio.play();
 			this.paused = false;
+			this.updateMediaSessionPlaybackState('playing');
+			this.updateMediaSessionPositionState();
 			this.startProgressTicker();
 			emitWebEvent('playback-state', 'playing');
 		} catch (e: any) {
 			if (e.name === 'AbortError') return;
 			console.error('Failed to load stream:', e);
-			emitWebEvent('playback-error', `Unable to stream "${title || 'track'}".`);
+			emitWebEvent('playback-error', {
+				message: `Unable to stream "${title || 'track'}".`
+			});
 		}
 	}
 
 	public pause(): void {
 		this.paused = true;
-		if (this.ytPlayer && this.ytReady) {
+		if (this.activeMode === 'youtube' && this.ytPlayer && this.ytReady) {
 			try {
 				this.ytPlayer.pauseVideo();
 			} catch {}
-		}
-		if (this.audio) {
+		} else if (this.activeMode === 'audio' && this.audio) {
 			this.audio.pause();
 		}
+		this.updateMediaSessionPlaybackState('paused');
+		this.updateMediaSessionPositionState();
 		emitWebEvent('playback-state', 'paused');
+		this.persistState();
 	}
 
 	public resume(): void {
+		if (this.activeMode === 'none') {
+			const currentItem = this.queue.items[this.queue.currentIndex];
+			if (currentItem) {
+				void this.loadAndStreamTrack(currentItem, this.position);
+			}
+			return;
+		}
 		this.paused = false;
-		if (this.ytPlayer && this.ytReady) {
+		if (this.activeMode === 'youtube' && this.ytPlayer && this.ytReady) {
 			try {
 				this.ytPlayer.playVideo();
 			} catch {}
-		} else if (this.audio) {
+		} else if (this.activeMode === 'audio' && this.audio) {
 			this.audio.play().catch(() => {});
 		}
+		this.updateMediaSessionPlaybackState('playing');
+		this.updateMediaSessionPositionState();
 		this.startProgressTicker();
 		emitWebEvent('playback-state', 'playing');
 	}
@@ -491,17 +636,17 @@ class WebAudioEngine {
 	}
 
 	public seek(pos: number): void {
-		this.position = pos;
+		this.position = Math.max(0, pos);
 		if (this.activeMode === 'youtube' && this.ytPlayer && this.ytReady) {
 			try {
-				this.ytPlayer.seekTo(pos, true);
+				this.ytPlayer.seekTo(this.position, true);
 			} catch {}
+		} else if (this.activeMode === 'audio' && this.audio) {
+			this.audio.currentTime = this.position;
 		}
-		if (this.audio) {
-			this.audio.currentTime = pos;
-		}
-		emitWebEvent('position', pos);
-		emitWebEvent('position', { position: pos });
+		emitWebEvent('position', { position: this.position });
+		this.updateMediaSessionPositionState();
+		this.persistState();
 	}
 
 	public setVolume(vol: number): void {
@@ -515,6 +660,7 @@ class WebAudioEngine {
 			this.audio.volume = this.volume / 100;
 		}
 		emitWebEvent('volume', this.volume);
+		this.persistState();
 	}
 
 	public nextTrack(): void {
@@ -566,95 +712,6 @@ class WebAudioEngine {
 }
 
 export const webPlayer = new WebAudioEngine();
-
-// ---------------------------------------------------------------------------
-// LRCLIB API handlers
-// ---------------------------------------------------------------------------
-
-export async function webGetLyrics(
-	title: string,
-	artist: string,
-	duration?: number,
-	album?: string,
-	videoId?: string
-): Promise<any> {
-	const cleanTitle = title
-		.replace(/\(Official.*?\)/gi, '')
-		.replace(/\[Official.*?\]/gi, '')
-		.replace(/\(Audio\)/gi, '')
-		.replace(/\(Lyric.*?\)/gi, '')
-		.replace(/\|.*$/g, '')
-		.trim();
-
-	const cleanArtist = artist.split(',')[0].split('•')[0].trim();
-
-	try {
-		const params = new URLSearchParams({
-			track_name: cleanTitle,
-			artist_name: cleanArtist
-		});
-		if (duration) params.set('duration', String(Math.round(duration)));
-
-		const res = await fetch(`https://lrclib.net/api/get?${params.toString()}`);
-		if (res.ok) {
-			const data = await res.json();
-			const formatted = formatLrcResponse(data);
-			if (formatted) return formatted;
-		}
-
-		// Fallback search on lrclib
-		const sRes = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanTitle} ${cleanArtist}`)}`);
-		if (sRes.ok) {
-			const list = await sRes.json();
-			if (Array.isArray(list) && list.length > 0) {
-				const formatted = formatLrcResponse(list[0]);
-				if (formatted) return formatted;
-			}
-		}
-	} catch (e) {
-		console.warn('Lyrics fetch error:', e);
-	}
-
-	return null;
-}
-
-function formatLrcResponse(data: any) {
-	if (!data) return null;
-	if (data.syncedLyrics) {
-		const lines = data.syncedLyrics
-			.split('\n')
-			.map((line: string) => {
-				const match = line.match(/\[(\d+):(\d+(?:\.\d+)?)\](.*)/);
-				if (!match) return null;
-				const min = parseInt(match[1], 10);
-				const sec = parseFloat(match[2]);
-				return {
-					time_ms: Math.round((min * 60 + sec) * 1000),
-					text: match[3].trim()
-				};
-			})
-			.filter(Boolean);
-		return {
-			source: 'LRCLIB',
-			synced: true,
-			instrumental: data.instrumental || false,
-			lines
-		};
-	}
-	if (data.plainLyrics) {
-		const lines = data.plainLyrics
-			.split('\n')
-			.map((text: string) => ({ text: text.trim() }))
-			.filter((l: any) => l.text.length > 0);
-		return {
-			source: 'LRCLIB',
-			synced: false,
-			instrumental: false,
-			lines
-		};
-	}
-	return null;
-}
 
 function formatDuration(sec: number): string {
 	if (!sec || isNaN(sec)) return '3:00';
@@ -926,6 +983,7 @@ export async function handleWebInvoke<T>(cmd: string, args?: Record<string, any>
 				const curr = webPlayer.queue.currentIndex;
 				webPlayer.queue.items.splice(curr + 1, 0, ...items);
 				emitWebEvent('queue-changed', webPlayer.queue);
+				webPlayer.persistState();
 			}
 			return undefined as unknown as T;
 		}
@@ -935,6 +993,7 @@ export async function handleWebInvoke<T>(cmd: string, args?: Record<string, any>
 			if (items.length) {
 				webPlayer.queue.items.push(...items);
 				emitWebEvent('queue-changed', webPlayer.queue);
+				webPlayer.persistState();
 			}
 			return undefined as unknown as T;
 		}
@@ -942,6 +1001,7 @@ export async function handleWebInvoke<T>(cmd: string, args?: Record<string, any>
 		case 'clear_queued':
 			webPlayer.queue.items = webPlayer.queue.items.slice(0, webPlayer.queue.currentIndex + 1);
 			emitWebEvent('queue-changed', webPlayer.queue);
+			webPlayer.persistState();
 			return undefined as unknown as T;
 
 		case 'remove_from_queue':
@@ -951,6 +1011,7 @@ export async function handleWebInvoke<T>(cmd: string, args?: Record<string, any>
 					webPlayer.queue.currentIndex--;
 				}
 				emitWebEvent('queue-changed', webPlayer.queue);
+				webPlayer.persistState();
 			}
 			return undefined as unknown as T;
 
@@ -959,6 +1020,7 @@ export async function handleWebInvoke<T>(cmd: string, args?: Record<string, any>
 				const [item] = webPlayer.queue.items.splice(args.from, 1);
 				webPlayer.queue.items.splice(args.to, 0, item);
 				emitWebEvent('queue-changed', webPlayer.queue);
+				webPlayer.persistState();
 			}
 			return undefined as unknown as T;
 
@@ -986,12 +1048,14 @@ export async function handleWebInvoke<T>(cmd: string, args?: Record<string, any>
 			if (args?.mode) {
 				webPlayer.queue.repeat = args.mode as RepeatMode;
 				emitWebEvent('queue-changed', webPlayer.queue);
+				webPlayer.persistState();
 			}
 			return undefined as unknown as T;
 
 		case 'toggle_shuffle':
 			webPlayer.queue.shuffle = !webPlayer.queue.shuffle;
 			emitWebEvent('queue-changed', webPlayer.queue);
+			webPlayer.persistState();
 			return undefined as unknown as T;
 
 		case 'get_queue':
@@ -1156,16 +1220,7 @@ export async function handleWebInvoke<T>(cmd: string, args?: Record<string, any>
 
 		case 'download_song': {
 			if (args?.videoId && typeof window !== 'undefined') {
-				const title = args.title || 'track';
-				const artist = args.artist || 'Unknown Artist';
-				const cleanName = `${title} - ${artist}`.replace(/[^a-zA-Z0-9_\-\. ]/g, '_');
-				const apiBase = getApiBaseUrl();
-				const a = document.createElement('a');
-				a.href = `${apiBase}/api/stream?id=${encodeURIComponent(args.videoId)}&download=1&title=${encodeURIComponent(cleanName)}`;
-				a.download = `${cleanName}.m4a`;
-				document.body.appendChild(a);
-				a.click();
-				document.body.removeChild(a);
+				triggerTrackDownload(args.videoId, args.title || 'track', args.artist || 'Unknown Artist');
 				return 'Downloads folder' as unknown as T;
 			}
 			return 'Downloads' as unknown as T;
@@ -1174,18 +1229,7 @@ export async function handleWebInvoke<T>(cmd: string, args?: Record<string, any>
 		case 'download_playlist': {
 			const items: SongItem[] = args?.items || [];
 			if (typeof window !== 'undefined' && items.length > 0) {
-				const apiBase = getApiBaseUrl();
-				items.forEach((song, i) => {
-					const cleanName = `${song.title} - ${song.artists}`.replace(/[^a-zA-Z0-9_\-\. ]/g, '_');
-					setTimeout(() => {
-						const a = document.createElement('a');
-						a.href = `${apiBase}/api/stream?id=${encodeURIComponent(song.video_id)}&download=1&title=${encodeURIComponent(cleanName)}`;
-						a.download = `${cleanName}.m4a`;
-						document.body.appendChild(a);
-						a.click();
-						document.body.removeChild(a);
-					}, i * 1500);
-				});
+				triggerPlaylistDownload(items);
 				return 'Downloads folder' as unknown as T;
 			}
 			return 'Downloads' as unknown as T;
