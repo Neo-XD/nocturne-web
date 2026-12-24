@@ -30,6 +30,7 @@ Phases 1, 2, and 3 are complete and passing `pnpm check` (0 errors), `pnpm test`
 - `src/lib/api.ts` listeners expect `{ position }` / `{ duration }` (also accepting raw numbers) and `{ message }` for `playback-error`.
 - `src/lib/webEngine.ts` persists `{ queue, now, position, duration, volume }` under `localStorage` key `nocturne_player_state_v1` (capped at 200 items, position throttled to 3s).
 - On Windows PowerShell, `pnpm install` must run outside the sandbox; `pnpm check`, `pnpm test`, and `pnpm build` run fine inside the sandbox once `node_modules` is populated.
+- `vite.config.ts` must proxy `/api/stream` (to the worker) and use `Referrer-Policy: strict-origin-when-cross-origin`; `no-referrer` causes YouTube IFrame embeds to reject origin checks and fall back to `/api/stream`.
 - Existing `src/lib/*.check.ts` files run directly with `node --experimental-strip-types` via `scripts/run-checks.mjs` (`pnpm test`).
 
 ---

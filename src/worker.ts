@@ -87,6 +87,47 @@ function createTimeoutSignal(ms: number): AbortSignal | undefined {
 	return controller.signal;
 }
 
+const INNERTUBE_PLAYER_CLIENTS = [
+	{
+		userAgent:
+			'com.google.android.apps.youtube.vr.oculus/1.43.32 (Linux; U; Android 12; en_US; Quest 3; Build/SQ3A.220605.009.A1; Cronet/107.0.5284.2)',
+		client: {
+			clientName: 'ANDROID_VR',
+			clientVersion: '1.43.32',
+			deviceMake: 'Oculus',
+			deviceModel: 'Quest 3',
+			osName: 'Android',
+			osVersion: '12',
+			hl: 'en',
+			gl: 'US'
+		}
+	},
+	{
+		userAgent: 'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)',
+		client: {
+			clientName: 'IOS',
+			clientVersion: '19.29.1',
+			deviceMake: 'Apple',
+			deviceModel: 'iPhone16,2',
+			osName: 'iPhone',
+			osVersion: '17.5.1.21F90',
+			hl: 'en',
+			gl: 'US'
+		}
+	},
+	{
+		userAgent: 'com.google.android.apps.youtube.music/6.42.52 (Linux; U; Android 12; en_US) gzip',
+		client: {
+			clientName: 'ANDROID_MUSIC',
+			clientVersion: '6.42.52',
+			osName: 'Android',
+			osVersion: '12',
+			hl: 'en',
+			gl: 'US'
+		}
+	}
+];
+
 async function resolveAudioStream(videoId: string): Promise<string | null> {
 	// 1. Try Invidious instances that resolve direct googlevideo audio streams
 	for (const inst of INVIDIOUS_INSTANCES) {
@@ -108,43 +149,36 @@ async function resolveAudioStream(videoId: string): Promise<string | null> {
 		}
 	}
 
-	// 2. Fallback to InnerTube ANDROID_VR client
-	try {
-		const playerPayload = {
-			context: {
-				client: {
-					clientName: 'ANDROID_VR',
-					clientVersion: '1.43.32',
-					deviceMake: 'Oculus',
-					deviceModel: 'Quest 3',
-					osName: 'Android',
-					osVersion: '12',
-					hl: 'en',
-					gl: 'US'
-				}
-			},
-			videoId,
-			contentCheckOk: true,
-			racyCheckOk: true
-		};
+	// 2. Fallback across InnerTube player clients with direct adaptive audio URLs
+	for (const profile of INNERTUBE_PLAYER_CLIENTS) {
+		try {
+			const resp = await fetch('https://www.youtube.com/youtubei/v1/player', {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					'User-Agent': profile.userAgent
+				},
+				body: JSON.stringify({
+					context: { client: profile.client },
+					videoId,
+					contentCheckOk: true,
+					racyCheckOk: true
+				}),
+				signal: createTimeoutSignal(4000)
+			});
 
-		const resp = await fetch('https://www.youtube.com/youtubei/v1/player', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-				'User-Agent':
-					'com.google.android.apps.youtube.vr.oculus/1.43.32 (Linux; U; Android 12; en_US; Quest 3; Build/SQ3A.220605.009.A1; Cronet/107.0.5284.2)'
-			},
-			body: JSON.stringify(playerPayload)
-		});
-
-		if (!resp.ok) return null;
-		const data: any = await resp.json();
-		if (!Array.isArray(data.streamingData?.adaptiveFormats)) return null;
-		return pickBestAudioFormat(data.streamingData.adaptiveFormats);
-	} catch {
-		return null;
+			if (!resp.ok) continue;
+			const data: any = await resp.json();
+			if (data.playabilityStatus?.status && data.playabilityStatus.status !== 'OK') continue;
+			if (!Array.isArray(data.streamingData?.adaptiveFormats)) continue;
+			const url = pickBestAudioFormat(data.streamingData.adaptiveFormats);
+			if (url) return url;
+		} catch {
+			// Continue to next client profile
+		}
 	}
+
+	return null;
 }
 
 interface WorkerEnv {

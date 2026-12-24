@@ -26,6 +26,10 @@ export default defineConfig({
 					'X-YouTube-Client-Version': YTM_CLIENT_VERSION,
 					'User-Agent': YTM_USER_AGENT
 				}
+			},
+			'/api/stream': {
+				target: 'https://nocturne-web.amritanshu-praveen.workers.dev',
+				changeOrigin: true
 			}
 		}
 	},
@@ -34,7 +38,8 @@ export default defineConfig({
 			name: 'nocturne-dev-referrer-policy',
 			configureServer(server) {
 				server.middlewares.use((_req, res, next) => {
-					res.setHeader('Referrer-Policy', 'no-referrer');
+					// Allow origin header so YouTube IFrame Player does not reject embeds with origin errors.
+					res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
 					next();
 				});
 			}
