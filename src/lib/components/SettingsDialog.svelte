@@ -1438,6 +1438,8 @@
 			<div class="settings-content-pane relative flex min-w-0 min-h-0 flex-1 flex-col overflow-hidden">
 				<!-- Header with generous top padding matching desired.png and no dividing border -->
 				<header
+					role="group"
+					aria-label="Settings header"
 					class="shrink-0 px-4 md:px-8 pt-3 md:pt-8 pb-2 md:pb-3 pr-12 md:pr-24 cursor-default select-none"
 					ondblclick={toggleMaximize}
 				>
@@ -2132,6 +2134,8 @@
 										<div class="grid grid-cols-10 gap-1 sm:gap-2 pt-1">
 											{#each eqBands as band, i}
 												<div
+													role="group"
+													aria-label="EQ band {i + 1}"
 													class="group flex flex-col items-center gap-1.5 rounded-lg p-1 transition-colors hover:bg-muted/30"
 													ondblclick={() => setEqBandGain(i, 0)}
 													title="Double-click to reset band to 0 dB"
@@ -2477,16 +2481,18 @@
 									<h4 class="text-xs font-semibold text-foreground">New Custom Lyric Provider</h4>
 									<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
 										<div>
-											<label class="text-[11px] text-muted-foreground block mb-1">Provider Name</label>
+											<label for="custom-lyric-name" class="text-[11px] text-muted-foreground block mb-1">Provider Name</label>
 											<Input
+												id="custom-lyric-name"
 												placeholder="e.g. My Lyrics API"
 												bind:value={newCustomName}
 												class="text-xs"
 											/>
 										</div>
 										<div>
-											<label class="text-[11px] text-muted-foreground block mb-1">Response Format</label>
+											<label for="custom-lyric-format" class="text-[11px] text-muted-foreground block mb-1">Response Format</label>
 											<select
+												id="custom-lyric-format"
 												bind:value={newCustomFormat}
 												class="w-full h-9 rounded-md border border-border bg-background px-3 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
 											>
@@ -2498,10 +2504,11 @@
 										</div>
 									</div>
 									<div>
-										<label class="text-[11px] text-muted-foreground block mb-1">
+										<label for="custom-lyric-url" class="text-[11px] text-muted-foreground block mb-1">
 											URL Template (supports <code>{'{title}'}</code>, <code>{'{artist}'}</code>, <code>{'{duration}'}</code>, <code>{'{videoId}'}</code>)
 										</label>
 										<Input
+											id="custom-lyric-url"
 											placeholder={'https://example.com/api/lyrics?title={title}&artist={artist}&duration={duration}'}
 											bind:value={newCustomUrl}
 											class="text-xs font-mono"
@@ -3202,7 +3209,6 @@
 										bind:value={editingDeviceName}
 										class="h-6 w-full rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
 										placeholder="Device name"
-										autofocus
 									/>
 									<button
 										type="submit"

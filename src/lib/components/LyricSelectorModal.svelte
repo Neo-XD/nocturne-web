@@ -91,12 +91,18 @@
 		onclick={(e) => {
 			if (e.target === e.currentTarget) open = false;
 		}}
+		onkeydown={(e) => {
+			if (e.key === 'Escape') open = false;
+		}}
 		role="dialog"
 		aria-modal="true"
+		tabindex="-1"
 	>
 		<div
 			class="relative flex flex-col w-full max-w-3xl max-h-[85vh] rounded-2xl bg-card border border-border shadow-2xl overflow-hidden"
+			role="presentation"
 			onclick={(e) => e.stopPropagation()}
+			onkeydown={(e) => e.stopPropagation()}
 		>
 			<!-- Header -->
 			<div class="flex items-center justify-between px-6 py-4 border-b border-border/40">
