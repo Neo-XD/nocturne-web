@@ -106,7 +106,9 @@
 	>
 		<div
 			class="relative w-full max-w-lg rounded-2xl bg-card border border-border shadow-2xl p-6 text-foreground overflow-hidden"
+			role="presentation"
 			onclick={(e) => e.stopPropagation()}
+			onkeydown={(e) => e.stopPropagation()}
 		>
 			<!-- Close button -->
 			<button
@@ -221,7 +223,7 @@
 						</Button>
 
 						<p class="text-[11px] text-muted-foreground/80 leading-normal">
-							Note: Requires <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline font-medium">YouTube Data API v3</a> enabled in your Google Cloud project (1007597393955) for playlist access.
+							Google sign-in is read-only for playlist sync and requires <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline font-medium">YouTube Data API v3</a>. Use the optional YTM cookie option below for likes and write actions.
 						</p>
 					</div>
 

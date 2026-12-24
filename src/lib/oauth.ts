@@ -10,6 +10,7 @@ export interface OAuthSession {
 
 const STORAGE_KEY_SESSION = 'nocturne_oauth_session';
 const STORAGE_KEY_CLIENT_ID = 'nocturne_google_client_id';
+const EXPIRY_BUFFER_MS = 60_000;
 
 // Default Google OAuth Client ID for Nocturne Web
 const DEFAULT_CLIENT_ID = '1007597393955-55ukvkhn1rklol7cng6lej66g9dtubdk.apps.googleusercontent.com';
@@ -36,14 +37,26 @@ export function getStoredOAuthSession(): OAuthSession | null {
 		const raw = localStorage.getItem(STORAGE_KEY_SESSION);
 		if (!raw) return null;
 		const session: OAuthSession = JSON.parse(raw);
-		// Check if expired
-		if (Date.now() > session.expiresAt) {
+		if (Date.now() + EXPIRY_BUFFER_MS >= session.expiresAt) {
 			localStorage.removeItem(STORAGE_KEY_SESSION);
+			emitWebEvent('auth-changed', { signedIn: false });
 			return null;
 		}
 		return session;
 	} catch {
 		return null;
+	}
+}
+
+export function isOAuthSessionExpiringSoon(windowMs = 5 * 60_000): boolean {
+	if (typeof localStorage === 'undefined') return false;
+	try {
+		const raw = localStorage.getItem(STORAGE_KEY_SESSION);
+		if (!raw) return false;
+		const session: OAuthSession = JSON.parse(raw);
+		return Date.now() + windowMs >= session.expiresAt;
+	} catch {
+		return false;
 	}
 }
 
@@ -186,6 +199,70 @@ export function clearOAuthNotice(): void {
 	oauthApiNotice.set(null);
 }
 
+export async function refreshOAuthSession(loginHint?: string): Promise<Account | null> {
+	const clientId = getGoogleClientId();
+	if (!clientId) return null;
+
+	try {
+		await loadGsiScript();
+		if (!window.google?.accounts?.oauth2) return null;
+
+		return await new Promise<Account | null>((resolve) => {
+			const tokenClient = window.google.accounts.oauth2.initTokenClient({
+				client_id: clientId,
+				scope: [
+					'https://www.googleapis.com/auth/userinfo.profile',
+					'https://www.googleapis.com/auth/userinfo.email',
+					'https://www.googleapis.com/auth/youtube.readonly'
+				].join(' '),
+				hint: loginHint,
+				callback: async (tokenResponse: any) => {
+					if (tokenResponse.error || !tokenResponse.access_token) {
+						resolve(null);
+						return;
+					}
+					try {
+						const accessToken = tokenResponse.access_token;
+						const expiresIn = parseInt(tokenResponse.expires_in, 10) || 3600;
+						const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+							headers: { Authorization: `Bearer ${accessToken}` }
+						});
+						const profile = await userRes.json();
+						const account: Account = {
+							signedIn: true,
+							name: profile.name || 'Google User',
+							email: profile.email,
+							handle: profile.email,
+							thumbnail: profile.picture
+						};
+						saveOAuthSession({
+							accessToken,
+							expiresAt: Date.now() + expiresIn * 1000,
+							account
+						});
+						emitWebEvent('auth-changed', account);
+						resolve(account);
+					} catch {
+						resolve(null);
+					}
+				}
+			});
+
+			// Empty prompt attempts a silent token refresh without interrupting playback.
+			tokenClient.requestAccessToken({ prompt: '' });
+		});
+	} catch {
+		return null;
+	}
+}
+
+export async function ensureValidOAuthSession(): Promise<OAuthSession | null> {
+	const current = getStoredOAuthSession();
+	if (current && !isOAuthSessionExpiringSoon()) return current;
+	const refreshed = await refreshOAuthSession(current?.account.email ?? undefined);
+	return refreshed ? getStoredOAuthSession() : current;
+}
+
 export async function fetchOAuthUserPlaylists(): Promise<BrowseItem[]> {
 	const session = getStoredOAuthSession();
 	if (!session?.accessToken) return [];
@@ -211,6 +288,10 @@ export async function fetchOAuthUserPlaylists(): Promise<BrowseItem[]> {
 
 			if (res.status === 401) {
 				clearOAuthSession();
+				oauthApiNotice.set({
+					type: 'warning',
+					message: 'Your Google session expired. Sign in again to keep syncing your playlists.'
+				});
 				return baseItems;
 			}
 
