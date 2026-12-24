@@ -9,7 +9,7 @@ Stay under 300 lines; move closed history to `plans/ARCHIVE.md`.
 
 ## Active now
 
-Phases 1, 2, and 3 are complete and passing `pnpm check` (0 errors), `pnpm test` (10/10), and `pnpm build`. Next up: Phase 4 (Auth & UI polish).
+All 4 phases (scaffolding, worker/playback hardening, pure-web refactor & PWA, auth & UI polish) are complete. Quality gate is green: `pnpm check` (0 errors, 0 warnings), `pnpm test` (10/10), `pnpm build` (succeeded).
 
 ---
 
@@ -46,5 +46,4 @@ Phases 1, 2, and 3 are complete and passing `pnpm check` (0 errors), `pnpm test`
 
 ## Known-broken / accepted
 
-- `svelte-check` reports 19 pre-existing a11y/Svelte warnings in UI components (`LyricSelectorModal.svelte`, `Sidebar.svelte`, etc.); Phase 4 addresses UI polish.
-- Cloudflare Workers types (`@cloudflare/workers-types`) are not installed; `src/worker.ts` uses a minimal structural `AssetsBinding` type for `env.ASSETS`.
+- Cloudflare Workers types (`@cloudflare/workers-types`) are not installed; `src/worker.ts` uses a minimal structural `WorkerEnv` type for `env.ASSETS`.
