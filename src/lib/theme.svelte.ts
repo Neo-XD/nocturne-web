@@ -10,7 +10,6 @@
 // and survives switching presets. Anything the user hasn't touched stays null and the preset shows
 // through — the customization is a set of overrides, not a rival theme to maintain.
 
-import { convertFileSrc } from '@tauri-apps/api/core';
 import { hexToHsv, isLight, nearestHue } from './color';
 import { artworkAccent, warmAccent } from './artcolor';
 import { allowFontFile, getDesktopEnvironment } from './api';
@@ -399,7 +398,7 @@ export async function registerFontFiles(): Promise<void> {
 			continue;
 		}
 		rules.push(
-			`@font-face { font-family: '${fileFamily(path)}'; src: url('${convertFileSrc(path)}'); }`
+			`@font-face { font-family: '${fileFamily(path)}'; src: url('${path}'); }`
 		);
 	}
 	if (missing.length) {

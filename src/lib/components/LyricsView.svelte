@@ -8,7 +8,7 @@
 	} from '$lib/player.svelte';
 	import LyricsSyncDock from '$lib/components/LyricsSyncDock.svelte';
 	import LyricSelectorModal from '$lib/components/LyricSelectorModal.svelte';
-	import { listen } from '@tauri-apps/api/event';
+	import { registerWebListener } from '$lib/web/eventBus';
 
 	// `expanded` only sizes the type and centres the column. The owner of the extra room (the side
 	// panel, or the now-playing view) decides how much there is. Toggling it must not remount this
@@ -37,7 +37,7 @@
 	let scroller: HTMLElement | undefined = $state();
 
 	$effect(() => {
-		const unlisten = listen<api.Lyrics>('lyrics-updated', (e) => {
+		const unlisten = registerWebListener<api.Lyrics>('lyrics-updated', (e) => {
 			lyrics = e.payload;
 		});
 		return () => {

@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { open as pickFile } from '@tauri-apps/plugin-dialog';
 	import { HugeiconsIcon } from '@hugeicons/svelte';
 	import { ImageAdd02Icon, Delete02Icon } from '@hugeicons/core-free-icons';
 	import * as Dialog from '$lib/components/ui/dialog';
@@ -35,21 +34,7 @@
 	});
 
 	async function pickCover() {
-		try {
-			const picked = await pickFile({
-				multiple: false,
-				title: 'Choose playlist cover image',
-				filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png'] }]
-			});
-			if (typeof picked === 'string') {
-				coverPath = picked;
-				coverPreview = picked.startsWith('http')
-					? picked
-					: `https://asset.localhost/${encodeURIComponent(picked).replace(/%2F/g, '/').replace(/%5C/g, '/')}`;
-			}
-		} catch (e) {
-			toast.error(String(e));
-		}
+		toast.error('Custom cover image upload is not available on the web player.');
 	}
 
 	function removeCover() {

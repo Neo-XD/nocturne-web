@@ -11,8 +11,7 @@
 	import { browser } from '$app/environment';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
-	import { getCurrentWindow } from '@tauri-apps/api/window';
-	import { fly, fade, slide } from 'svelte/transition';
+	import { fly, slide } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
 	import { theme, appearance, applyArtworkAccent, prewarmArtworkAccent, initTheme } from '$lib/theme.svelte';
 	import { thumb } from '$lib/thumb';
@@ -29,13 +28,9 @@
 	import ChannelPicker from '$lib/components/ChannelPicker.svelte';
 	import ListenTogether from '$lib/components/ListenTogether.svelte';
 	import LinkDialog from '$lib/components/LinkDialog.svelte';
-	import DesktopFeatureModal from '$lib/components/DesktopFeatureModal.svelte';
-	import AndroidAdvisoryModal from '$lib/components/AndroidAdvisoryModal.svelte';
 	import LoginModal from '$lib/components/LoginModal.svelte';
-	import MiniPlayer from '$lib/components/MiniPlayer.svelte';
 	import NowPlaying from '$lib/components/NowPlaying.svelte';
 	import NowPlayingSidebar from '$lib/components/NowPlayingSidebar.svelte';
-	import DevicesSidebar from '$lib/components/DevicesSidebar.svelte';
 	import FullscreenPlayer from '$lib/components/FullscreenPlayer.svelte';
 	import AnimatedArtwork from '$lib/components/AnimatedArtwork.svelte';
 	import VideoSurface from '$lib/components/VideoSurface.svelte';
@@ -49,12 +44,6 @@
 	import { win, initWin, setWindowFullscreen, onFullscreenExit } from '$lib/win.svelte';
 	import { initZoom } from '$lib/zoom';
 	import { initShortcuts } from '$lib/shortcuts.svelte';
-	import {
-		updateState,
-		installUpdate,
-		openDownloadPage,
-		checkForUpdatesQuiet
-	} from '$lib/updater.svelte';
 	import { openExternal } from '$lib/api';
 
 	let { children } = $props();
@@ -143,35 +132,29 @@
 		prewarmArtworkAccent(thumb(q.items[q.currentIndex + 1]?.thumbnail, 120));
 	});
 
-	// The mini player runs this same SPA in a second window (Rust `mini.rs`), so the window label is
-	// what tells the two apart: `mini` gets the widget instead of the app chrome, and none of the
-	// routes below it are ever rendered. Constant for the window's lifetime.
-	const isMini =
-		browser &&
-		(() => {
-			try {
-				return getCurrentWindow().label === 'mini';
-			} catch {
-				return false;
-			}
-		})();
-
-	// Apply the saved accent color before the first paint (ssr=false → nothing renders until now).
+	// Apply the saved accent color before the first paint (ssr=false -> nothing renders until now).
 	if (browser) initTheme();
+
+	// Keep the browser/PWA theme-color bar aligned with the current background token.
+	$effect(() => {
+		if (!browser) return;
+		const _themeId = theme.id;
+		const _track = playback.now?.videoId;
+		const meta = document.querySelector('meta[name="theme-color"]');
+		if (meta) {
+			const bg = getComputedStyle(document.documentElement).getPropertyValue('--background').trim();
+			if (bg) meta.setAttribute('content', bg);
+		}
+	});
 
 	// Mirrors the condition that renders FullscreenPlayer, so a track ending cannot leave the window fullscreen with no overlay.
 	$effect(() => {
 		void setWindowFullscreen(np.fullscreenOpen && !!playback.now);
 	});
 
-	// Wire the Tauri event bridge once for the whole app; teardown on destroy. Check for an update
-	// on every app open (silent unless one exists).
 	onMount(() => {
-		if (isMini) return initApp(true);
-		// First: it reveals the window (see initWin).
 		const teardownWin = initWin();
 		onFullscreenExit(() => (np.fullscreenOpen = false));
-		checkForUpdatesQuiet();
 		const teardownApp = initApp();
 		const teardownZoom = initZoom();
 		const teardownShortcuts = initShortcuts();
@@ -223,19 +206,7 @@
 </svelte:head>
 <ModeWatcher />
 
-<!-- The mini player is the whole window when it is the window: no titlebar, no sidebar, no routes,
-     and no toasts (a banner would cover most of a 560x180 widget). -->
-{#if isMini}
-	<MiniPlayer />
-{:else}
-	<!-- The window itself is transparent; this root paints the background and, when not maximized,
-	     rounds the corners (the compositor can't round an undecorated window for us). -->
-	<div
-		class="relative flex h-screen flex-col overflow-hidden bg-background text-foreground {win.maximized ||
-		win.fullscreen
-			? ''
-			: 'rounded-lg'}"
-	>
+<div class="relative flex h-screen flex-col overflow-hidden bg-background text-foreground">
 		<!-- Glassy Theme: Solid Base Underlayer + Warped/Blurred Animated Album Art Background -->
 		{#if theme.id === 'glassy'}
 			<div class="pointer-events-none absolute inset-0 z-0 overflow-hidden select-none bg-background">
@@ -301,8 +272,6 @@
 									<LyricsPanel onClose={() => closeRightSidebar('lyrics')} />
 								{:else if activeRightSidebar === 'queue'}
 									<QueuePanel onClose={() => closeRightSidebar('queue')} />
-								{:else if activeRightSidebar === 'devices'}
-									<DevicesSidebar onClose={() => closeRightSidebar('devices')} />
 								{:else if activeRightSidebar === 'np'}
 									<NowPlayingSidebar
 										onClose={() => closeRightSidebar('np')}
@@ -345,39 +314,10 @@
 	<ChannelPicker />
 	<ListenTogether />
 	<LinkDialog />
-	<DesktopFeatureModal />
-	<AndroidAdvisoryModal />
 	<LoginModal />
 
 	{#if np.fullscreenOpen && playback.now}
 		<FullscreenPlayer />
-	{/if}
-
-	<!-- The two notification banners below run at z-[100]. Dialogs and menus sit at z-50 and portal to
-	     <body>, so a z-50 banner loses the tie on DOM order and hides behind an open modal. -->
-	{#if updateState.available}
-		<div
-			transition:fly={{ y: 16, duration: 220, easing: cubicOut }}
-			class="fixed bottom-24 left-1/2 z-[100] flex -translate-x-1/2 items-center gap-3 rounded-lg border bg-card px-4 py-2 text-sm shadow-lg"
-		>
-			<span>Update available — v{updateState.available.version}</span>
-			{#if updateState.canInstall}
-				<Button size="sm" onclick={installUpdate} disabled={updateState.installing}>
-					{updateState.installing ? 'Updating…' : 'Update now'}
-				</Button>
-			{:else}
-				<!-- Packaged build (.rpm, AUR): the updater can only rewrite an AppImage, so send them
-				     to the releases page and let their package manager do it. -->
-				<Button size="sm" onclick={openDownloadPage}>Download</Button>
-			{/if}
-			{#if !updateState.installing}
-				<button
-					class="text-muted-foreground hover:text-foreground"
-					aria-label="Dismiss"
-					onclick={() => (updateState.available = null)}>✕</button
-				>
-			{/if}
-		</div>
 	{/if}
 
 	{#if ui.toast}
@@ -401,4 +341,3 @@
 			{t.msg}
 		</div>
 	{/if}
-{/if}

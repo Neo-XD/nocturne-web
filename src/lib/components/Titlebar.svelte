@@ -6,7 +6,6 @@
 	// Account (sign in/out) sits first in that cluster, in its own component.
 	import { onMount } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
-	import { getCurrentWindow } from '@tauri-apps/api/window';
 	import { HugeiconsIcon } from '@hugeicons/svelte';
 	import {
 		ArrowLeft01Icon,
@@ -39,13 +38,6 @@
 	import { lt } from '$lib/lt.svelte';
 	import { showDesktopFeature } from '$lib/desktopModal.svelte';
 	import { anchorMenu, fitMenu, NO_ANCHOR, toBody } from '$lib/menu';
-
-	function getWin() {
-		if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
-			return getCurrentWindow();
-		}
-		return null;
-	}
 
 	// Back/forward. `depth` is how many history entries deep the session is, `deepest` how far it
 	// has ever been, so both buttons grey out instead of doing nothing. popstate carries a signed
@@ -352,32 +344,6 @@
 			>
 				<HugeiconsIcon icon={Sun01Icon} strokeWidth={2} class="h-4 w-4 dark:hidden" />
 				<HugeiconsIcon icon={Moon02Icon} strokeWidth={2} class="hidden h-4 w-4 dark:block" />
-			</button>
-		{/if}
-
-		{#if getWin()}
-			<div data-tauri-drag-region class="mx-1.5 h-4 w-px bg-border"></div>
-
-			<button
-				class="flex h-full w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-accent/10 hover:text-foreground"
-				onclick={() => getWin()?.minimize()}
-				aria-label="Minimize"
-			>
-				<HugeiconsIcon icon={MinusSignIcon} class="h-4 w-4" />
-			</button>
-			<button
-				class="flex h-full w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-accent/10 hover:text-foreground"
-				onclick={() => getWin()?.toggleMaximize()}
-				aria-label="Maximize"
-			>
-				<HugeiconsIcon icon={SquareIcon} class="h-3.5 w-3.5" />
-			</button>
-			<button
-				class="flex h-full w-11 items-center justify-center text-muted-foreground transition-colors hover:text-destructive"
-				onclick={() => getWin()?.close()}
-				aria-label="Close"
-			>
-				<HugeiconsIcon icon={Cancel01Icon} class="h-4 w-4" />
 			</button>
 		{/if}
 	</div>

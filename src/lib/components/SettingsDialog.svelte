@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { untrack, onMount, type Snippet } from 'svelte';
-	import { open } from '@tauri-apps/plugin-dialog';
 	import { HugeiconsIcon } from '@hugeicons/svelte';
 	import {
 		Cancel01Icon,
@@ -104,7 +103,6 @@
 		installUpdate,
 		openDownloadPage
 	} from '$lib/updater.svelte';
-	import { getVersion } from '@tauri-apps/api/app';
 
 	type TabId = 'general' | 'themes' | 'playback' | 'sync' | 'performance' | 'lyrics' | 'keybindings' | 'data' | 'about';
 	const TABS: { id: TabId; label: string; hint: string; icon: typeof Settings02Icon }[] = [
@@ -297,18 +295,7 @@
 		fontOptions.find((f) => familyName(f.value) === familyName(stack))?.value ?? 'custom';
 
 	async function pickFontFiles() {
-		const picked = await open({
-			multiple: true,
-			title: 'Load a font',
-			filters: [{ name: 'Fonts', extensions: ['ttf', 'otf', 'woff', 'woff2'] }]
-		});
-		for (const path of picked ?? []) {
-			try {
-				toast.success(`${await addFontFile(path)} loaded — pick it above`);
-			} catch (e) {
-				toast.error(String(e));
-			}
-		}
+		toast.error('Custom local font loading is not available on the web player.');
 	}
 
 	function chooseFont(key: FontKey, value: string) {
@@ -344,8 +331,7 @@
 	let proxyInput = $state('');
 	let loaded = $state(false);
 	let clearing = $state(false);
-	let version = $state('');
-	getVersion().then((v) => (version = v));
+	let version = $state('web');
 	// Result of the last "Check for updates" click — shown inline (a toast renders behind the modal).
 	let updateResult = $state<{ message: string; error: boolean } | null>(null);
 	let isMaximized = $state(typeof window !== 'undefined' && localStorage.getItem('settings_maximized') === 'true');

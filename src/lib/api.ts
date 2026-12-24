@@ -1,31 +1,15 @@
-import { invoke as tauriInvoke } from '@tauri-apps/api/core';
-import { listen as tauriListen, type UnlistenFn } from '@tauri-apps/api/event';
 import { handleWebInvoke, registerWebListener } from './webEngine';
 
-export const isTauri = () =>
-	typeof window !== 'undefined' &&
-	('__TAURI_INTERNALS__' in window || '__TAURI_IPC__' in window || '__TAURI__' in window);
+export type UnlistenFn = () => void;
+
+export const isTauri = () => false;
 
 function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-	if (!isTauri()) {
-		return handleWebInvoke<T>(cmd, args);
-	}
-	try {
-		return tauriInvoke<T>(cmd, args);
-	} catch (e) {
-		return Promise.reject(e);
-	}
+	return handleWebInvoke<T>(cmd, args);
 }
 
 function listen<T>(event: string, handler: (e: { payload: T }) => void): Promise<UnlistenFn> {
-	if (!isTauri()) {
-		return registerWebListener<T>(event, handler);
-	}
-	try {
-		return tauriListen<T>(event, handler);
-	} catch {
-		return Promise.resolve(() => {});
-	}
+	return registerWebListener<T>(event, handler);
 }
 
 /** How the signed-in user rated a track (innertube `Rating`). The three states are mutually

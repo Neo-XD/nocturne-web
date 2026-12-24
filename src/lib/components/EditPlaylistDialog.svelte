@@ -4,7 +4,6 @@
 	// The three text/visibility fields are one write, sent on Save and only for what actually
 	// changed. The cover applies the moment a file is picked: it is stored on this machine (so it
 	// draws instantly and offline) and uploaded to YouTube Music behind the picker.
-	import { open as pickFile } from '@tauri-apps/plugin-dialog';
 	import { HugeiconsIcon } from '@hugeicons/svelte';
 	import { ImageAdd02Icon, Delete02Icon } from '@hugeicons/core-free-icons';
 	import * as Dialog from '$lib/components/ui/dialog';
@@ -59,15 +58,7 @@
 	const preview = $derived(thumb(cover ?? fallback, 400));
 
 	async function pickCover() {
-		// JPEG and PNG only, because that is what YouTube's uploader accepts (WebP comes back 415).
-		// Keeping the picker to those beats letting someone choose a file that can only ever be
-		// this machine's copy.
-		const picked = await pickFile({
-			multiple: false,
-			title: 'Choose playlist artwork',
-			filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png'] }]
-		});
-		if (typeof picked === 'string') await storeCover(picked);
+		toast.error('Custom cover image upload is not available on the web player.');
 	}
 
 	// Picking answers as soon as the file is copied. Removing waits on YouTube, because its own
