@@ -1,4 +1,64 @@
-async function getSapisidHash(sapisid: string, origin = 'https://music.youtube.com'): Promise<string> {
+import {
+	YTM_CLIENT_NAME,
+	YTM_CLIENT_VERSION,
+	YTM_ORIGIN,
+	YTM_REFERER,
+	YTM_USER_AGENT
+} from './lib/ytmClient';
+
+const ALLOWED_ORIGINS = new Set(['https://nocturne-web.amritanshu-praveen.workers.dev']);
+
+const INVIDIOUS_INSTANCES = [
+	'https://invidious.f5.si',
+	'https://inv.nadeko.net',
+	'https://invidious.nerdvpn.de'
+];
+
+function isAllowedOrigin(origin: string | null, requestUrl: URL): boolean {
+	if (!origin) return true;
+	if (origin === requestUrl.origin || ALLOWED_ORIGINS.has(origin)) return true;
+	try {
+		const parsed = new URL(origin);
+		return (
+			(parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+			(parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+		);
+	} catch {
+		return false;
+	}
+}
+
+function buildCorsHeaders(request: Request, requestUrl: URL, base?: HeadersInit): Headers {
+	const headers = new Headers(base);
+	const origin = request.headers.get('Origin');
+	if (origin && isAllowedOrigin(origin, requestUrl)) {
+		headers.set('Access-Control-Allow-Origin', origin);
+		headers.set('Vary', 'Origin');
+	}
+	headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-ytm-cookie, Range');
+	headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+	return headers;
+}
+
+function cobaltFallback(videoId: string): Response {
+	return Response.redirect(
+		`https://cobalt.tools/#https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
+		302
+	);
+}
+
+function pickBestAudioFormat(formats: unknown[]): string | null {
+	const audioFormats = formats
+		.filter((f: any) => (f?.type?.startsWith('audio/') || f?.mimeType?.startsWith('audio/')) && f?.url)
+		.sort((a: any, b: any) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
+	if (!audioFormats.length) return null;
+	const mp4a = audioFormats.find((f: any) => (f.type || f.mimeType || '').includes('audio/mp4')) as
+		| { url: string }
+		| undefined;
+	return mp4a?.url || (audioFormats[0] as { url: string }).url;
+}
+
+async function getSapisidHash(sapisid: string, origin = YTM_ORIGIN): Promise<string> {
 	const epoch = Math.floor(Date.now() / 1000);
 	const data = new TextEncoder().encode(`${epoch} ${sapisid} ${origin}`);
 	const hashBuffer = await crypto.subtle.digest('SHA-1', data);
@@ -29,11 +89,7 @@ function createTimeoutSignal(ms: number): AbortSignal | undefined {
 
 async function resolveAudioStream(videoId: string): Promise<string | null> {
 	// 1. Try Invidious instances that resolve direct googlevideo audio streams
-	const invidiousInstances = [
-		'https://invidious.f5.si'
-	];
-
-	for (const inst of invidiousInstances) {
+	for (const inst of INVIDIOUS_INSTANCES) {
 		try {
 			const signal = createTimeoutSignal(4000);
 			const invResp = await fetch(`${inst}/api/v1/videos/${encodeURIComponent(videoId)}`, {
@@ -42,15 +98,9 @@ async function resolveAudioStream(videoId: string): Promise<string | null> {
 			});
 			if (invResp.ok) {
 				const data: any = await invResp.json();
-				const formats = data.adaptiveFormats;
-				if (Array.isArray(formats)) {
-					const audioFormats = formats.filter(
-						(f: any) => (f.type?.startsWith('audio/') || f.mimeType?.startsWith('audio/')) && f.url
-					);
-					if (audioFormats.length) {
-						const mp4a = audioFormats.find((f: any) => (f.type || f.mimeType || '').includes('audio/mp4'));
-						return mp4a?.url || audioFormats[0].url;
-					}
+				if (Array.isArray(data.adaptiveFormats)) {
+					const url = pickBestAudioFormat(data.adaptiveFormats);
+					if (url) return url;
 				}
 			}
 		} catch {
@@ -90,34 +140,42 @@ async function resolveAudioStream(videoId: string): Promise<string | null> {
 
 		if (!resp.ok) return null;
 		const data: any = await resp.json();
-		const formats = data.streamingData?.adaptiveFormats;
-		if (!Array.isArray(formats)) return null;
-
-		const audioFormats = formats.filter(
-			(f: any) => f.mimeType?.startsWith('audio/') && f.url
-		);
-		if (!audioFormats.length) return null;
-
-		const mp4a = audioFormats.find((f: any) => f.mimeType?.includes('audio/mp4'));
-		return mp4a?.url || audioFormats[0].url;
+		if (!Array.isArray(data.streamingData?.adaptiveFormats)) return null;
+		return pickBestAudioFormat(data.streamingData.adaptiveFormats);
 	} catch {
 		return null;
 	}
 }
 
+interface WorkerEnv {
+	ASSETS: {
+		fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+	};
+}
+
 export default {
-	async fetch(request: Request, env: { ASSETS: Fetcher }): Promise<Response> {
+	async fetch(request: Request, env: WorkerEnv): Promise<Response> {
 		try {
 			const url = new URL(request.url);
 
+			// Reject disallowed cross-origin API requests early to prevent open-proxy abuse
+			const origin = request.headers.get('Origin');
+			const isApiRequest = url.pathname.startsWith('/api/');
+			if (isApiRequest && !isAllowedOrigin(origin, url)) {
+				return new Response(JSON.stringify({ error: 'Origin not allowed' }), {
+					status: 403,
+					headers: { 'Content-Type': 'application/json' }
+				});
+			}
+
 			// Handle CORS preflight
 			if (request.method === 'OPTIONS') {
+				if (!isAllowedOrigin(origin, url)) {
+					return new Response(null, { status: 403 });
+				}
 				return new Response(null, {
-					headers: {
-						'Access-Control-Allow-Origin': '*',
-						'Access-Control-Allow-Headers': '*',
-						'Access-Control-Allow-Methods': 'GET, POST, OPTIONS'
-					}
+					status: 204,
+					headers: buildCorsHeaders(request, url)
 				});
 			}
 
@@ -127,7 +185,7 @@ export default {
 				if (!videoId) {
 					return new Response(JSON.stringify({ error: 'Missing id parameter' }), {
 						status: 400,
-						headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+						headers: buildCorsHeaders(request, url, { 'Content-Type': 'application/json' })
 					});
 				}
 
@@ -138,11 +196,11 @@ export default {
 					// If stream cannot be resolved directly on datacenter IP and user wants to download,
 					// redirect to Cobalt which handles browser audio extraction
 					if (isDownload) {
-						return Response.redirect(`https://cobalt.tools/#https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, 302);
+						return cobaltFallback(videoId);
 					}
 					return new Response(JSON.stringify({ error: 'Audio stream not found or restricted' }), {
 						status: 404,
-						headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+						headers: buildCorsHeaders(request, url, { 'Content-Type': 'application/json' })
 					});
 				}
 
@@ -159,24 +217,17 @@ export default {
 
 					if (!streamResp.ok) {
 						if (isDownload) {
-							return Response.redirect(`https://cobalt.tools/#https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, 302);
+							return cobaltFallback(videoId);
 						}
 						return new Response(JSON.stringify({ error: `Upstream stream returned ${streamResp.status}` }), {
 							status: streamResp.status,
-							headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+							headers: buildCorsHeaders(request, url, { 'Content-Type': 'application/json' })
 						});
 					}
 
-					const respHeaders = new Headers();
-					respHeaders.set('Access-Control-Allow-Origin', '*');
-					respHeaders.set('Access-Control-Allow-Headers', '*');
-					respHeaders.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+					const respHeaders = buildCorsHeaders(request, url);
 					respHeaders.set('Accept-Ranges', 'bytes');
-					if (streamResp.headers.has('Content-Type')) {
-						respHeaders.set('Content-Type', streamResp.headers.get('Content-Type')!);
-					} else {
-						respHeaders.set('Content-Type', 'audio/mp4');
-					}
+					respHeaders.set('Content-Type', streamResp.headers.get('Content-Type') || 'audio/mp4');
 					if (streamResp.headers.has('Content-Length')) {
 						respHeaders.set('Content-Length', streamResp.headers.get('Content-Length')!);
 					}
@@ -197,11 +248,11 @@ export default {
 					});
 				} catch (err: any) {
 					if (isDownload) {
-						return Response.redirect(`https://cobalt.tools/#https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, 302);
+						return cobaltFallback(videoId);
 					}
 					return new Response(JSON.stringify({ error: `Stream fetch failed: ${err?.message || err}` }), {
 						status: 502,
-						headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+						headers: buildCorsHeaders(request, url, { 'Content-Type': 'application/json' })
 					});
 				}
 			}
@@ -213,14 +264,11 @@ export default {
 
 				const headers = new Headers();
 				headers.set('Content-Type', 'application/json');
-				headers.set('Origin', 'https://music.youtube.com');
-				headers.set('Referer', 'https://music.youtube.com/');
-				headers.set('X-YouTube-Client-Name', '67');
-				headers.set('X-YouTube-Client-Version', '1.20250101.01.00');
-				headers.set(
-					'User-Agent',
-					'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36'
-				);
+				headers.set('Origin', YTM_ORIGIN);
+				headers.set('Referer', YTM_REFERER);
+				headers.set('X-YouTube-Client-Name', YTM_CLIENT_NAME);
+				headers.set('X-YouTube-Client-Version', YTM_CLIENT_VERSION);
+				headers.set('User-Agent', YTM_USER_AGENT);
 
 				// Forward cookie and SAPISIDHASH auth if present
 				const authCookie = request.headers.get('x-ytm-cookie');
@@ -253,10 +301,7 @@ export default {
 
 				try {
 					const resp = await fetch(targetUrl, init);
-					const respHeaders = new Headers(resp.headers);
-					respHeaders.set('Access-Control-Allow-Origin', '*');
-					respHeaders.set('Access-Control-Allow-Headers', '*');
-					respHeaders.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+					const respHeaders = buildCorsHeaders(request, url, resp.headers);
 
 					return new Response(resp.body, {
 						status: resp.status,
@@ -266,10 +311,7 @@ export default {
 				} catch (proxyErr: any) {
 					return new Response(JSON.stringify({ error: proxyErr?.message || 'Upstream YTM fetch failed' }), {
 						status: 502,
-						headers: {
-							'Content-Type': 'application/json',
-							'Access-Control-Allow-Origin': '*'
-						}
+						headers: buildCorsHeaders(request, url, { 'Content-Type': 'application/json' })
 					});
 				}
 			}
@@ -278,10 +320,7 @@ export default {
 			if (url.pathname.startsWith('/api/')) {
 				return new Response(JSON.stringify({ error: 'Endpoint not found' }), {
 					status: 404,
-					headers: {
-						'Content-Type': 'application/json',
-						'Access-Control-Allow-Origin': '*'
-					}
+					headers: buildCorsHeaders(request, url, { 'Content-Type': 'application/json' })
 				});
 			}
 

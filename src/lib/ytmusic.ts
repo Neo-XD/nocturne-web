@@ -12,15 +12,7 @@ import type {
 	SongItem
 } from './api';
 import { getStoredOAuthSession, fetchOAuthPlaylistPage } from './oauth';
-
-const YTM_CLIENT_CONTEXT = {
-	client: {
-		clientName: 'WEB_REMIX',
-		clientVersion: '1.20250101.01.00',
-		hl: 'en',
-		gl: 'US'
-	}
-};
+import { YTM_CLIENT_CONTEXT } from './ytmClient';
 
 const FILTER_SONG = 'EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D';
 
@@ -39,10 +31,7 @@ export function setStoredCookie(cookie: string | null): void {
 }
 
 export function getApiBaseUrl(): string {
-	if (typeof window === 'undefined') return '';
-	if (window.location.hostname !== 'nocturne-web.amritanshu-praveen.workers.dev') {
-		return 'https://nocturne-web.amritanshu-praveen.workers.dev';
-	}
+	// Always use same-origin so vite dev hits the local proxy and Cloudflare Workers hits itself.
 	return '';
 }
 
