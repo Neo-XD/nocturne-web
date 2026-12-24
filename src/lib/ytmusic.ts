@@ -387,6 +387,45 @@ export async function ytmSearchAll(query: string): Promise<SearchResults> {
 	}
 }
 
+function extractHomeSections(data: any): HomeSection[] {
+	const sections: HomeSection[] = [];
+	const carouselNodes = findAll(data, 'musicCarouselShelfRenderer');
+	for (const shelf of carouselNodes) {
+		const header = findAll(shelf, 'musicCarouselShelfBasicHeaderRenderer')[0];
+		const title = getRunsText(header?.title) || 'Featured';
+
+		const items: BrowseItem[] = [];
+		const twoRowItems = findAll(shelf, 'musicTwoRowItemRenderer');
+		for (const r of twoRowItems) {
+			const card = parseTwoRowItem(r);
+			if (card) items.push(card);
+		}
+
+		// Also check responsive list items in the shelf (e.g. quick picks / song mixes)
+		if (!items.length) {
+			const listItems = findAll(shelf, 'musicResponsiveListItemRenderer');
+			for (const li of listItems) {
+				const s = parseSongRow(li);
+				if (s) {
+					items.push({
+						kind: 'song',
+						id: s.video_id,
+						title: s.title,
+						subtitle: s.artists,
+						thumbnail: s.thumbnail,
+						duration: s.duration
+					});
+				}
+			}
+		}
+
+		if (items.length > 0) {
+			sections.push({ title, items });
+		}
+	}
+	return sections;
+}
+
 export async function ytmGetHome(params?: string): Promise<HomePage> {
 	try {
 		const data = await postYtm('browse', {
@@ -403,46 +442,28 @@ export async function ytmGetHome(params?: string): Promise<HomePage> {
 			if (title && p) chips.push({ title, params: p });
 		}
 
-		// Carousels
-		const sections: HomeSection[] = [];
-		const carouselNodes = findAll(data, 'musicCarouselShelfRenderer');
-		for (const shelf of carouselNodes) {
-			const header = findAll(shelf, 'musicCarouselShelfBasicHeaderRenderer')[0];
-			const title = getRunsText(header?.title) || 'Featured';
+		const sections = extractHomeSections(data);
+		const continuation =
+			findAll(data, 'continuationCommand')[0]?.token ||
+			findAll(data, 'nextContinuationData')[0]?.continuation;
 
-			const items: BrowseItem[] = [];
-			const twoRowItems = findAll(shelf, 'musicTwoRowItemRenderer');
-			for (const r of twoRowItems) {
-				const card = parseTwoRowItem(r);
-				if (card) items.push(card);
-			}
-
-			// Also check responsive list items in the shelf (e.g. quick picks)
-			if (!items.length) {
-				const listItems = findAll(shelf, 'musicResponsiveListItemRenderer');
-				for (const li of listItems) {
-					const s = parseSongRow(li);
-					if (s) {
-						items.push({
-							kind: 'song',
-							id: s.video_id,
-							title: s.title,
-							subtitle: s.artists,
-							thumbnail: s.thumbnail,
-							duration: s.duration
-						});
-					}
-				}
-			}
-
-			if (items.length > 0) {
-				sections.push({ title, items });
-			}
-		}
-
-		return { chips, sections };
+		return { chips, sections, continuation };
 	} catch (e) {
 		console.warn('ytmGetHome error:', e);
+		return { chips: [], sections: [] };
+	}
+}
+
+export async function ytmGetHomeMore(token: string): Promise<HomePage> {
+	try {
+		const data = await postYtm(`browse?continuation=${encodeURIComponent(token)}`, {});
+		const sections = extractHomeSections(data);
+		const continuation =
+			findAll(data, 'continuationCommand')[0]?.token ||
+			findAll(data, 'nextContinuationData')[0]?.continuation;
+		return { chips: [], sections, continuation };
+	} catch (e) {
+		console.warn('ytmGetHomeMore error:', e);
 		return { chips: [], sections: [] };
 	}
 }
@@ -478,10 +499,11 @@ export async function ytmGetPlaylist(id: string): Promise<PlaylistPage> {
 	const isLiked = cleanId === 'LM' || cleanId === 'LL' || cleanId === 'VLLM' || cleanId === 'FEmusic_liked_videos';
 	const isUserPl = cleanId.startsWith('PL');
 	const oauthSession = getStoredOAuthSession();
+	const hasCookie = !!getStoredCookie();
 
-	// If authenticated via OAuth and requesting Liked Music or a user playlist, query YouTube Data API v3 directly
-	// to avoid a doomed 3-5s timeout on unauthenticated InnerTube
-	if (oauthSession && (isLiked || isUserPl)) {
+	// If authenticated via OAuth only (no YTM cookie), query YouTube Data API v3 directly
+	// to avoid a doomed timeout on unauthenticated InnerTube for Liked Music / user playlists.
+	if (oauthSession && !hasCookie && (isLiked || isUserPl)) {
 		try {
 			const oauthPage = await fetchOAuthPlaylistPage(id);
 			if (oauthPage && oauthPage.items.length > 0) {
@@ -501,14 +523,20 @@ export async function ytmGetPlaylist(id: string): Promise<PlaylistPage> {
 		}
 		const data = await postYtm('browse', { browseId });
 
+		const editableHeader = findAll(data, 'musicEditablePlaylistDetailHeaderRenderer')[0];
 		const header =
-			findAll(data, 'musicDetailHeaderRenderer')[0] ||
+			editableHeader?.header?.musicResponsiveHeaderRenderer ||
+			editableHeader?.header?.musicDetailHeaderRenderer ||
 			findAll(data, 'musicResponsiveHeaderRenderer')[0] ||
-			findAll(data, 'musicEditablePlaylistDetailHeaderRenderer')[0];
+			findAll(data, 'musicDetailHeaderRenderer')[0] ||
+			editableHeader;
 
-		const title = getRunsText(header?.title) || 'Playlist';
+		const title = getRunsText(header?.title) || (isLiked ? 'Liked Music' : 'Playlist');
 		const subtitle = getRunsText(header?.subtitle) || '';
-		const thumbnail = getThumbnail(header?.thumbnail);
+		const thumbnail =
+			getThumbnail(header?.thumbnail?.musicThumbnailRenderer?.thumbnail) ||
+			getThumbnail(header?.thumbnail?.croppedSquareThumbnailRenderer?.thumbnail) ||
+			getThumbnail(header?.thumbnail);
 
 		const items: SongItem[] = [];
 		const listItems = findAll(data, 'musicResponsiveListItemRenderer');

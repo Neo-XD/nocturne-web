@@ -263,6 +263,17 @@ export async function ensureValidOAuthSession(): Promise<OAuthSession | null> {
 	return refreshed ? getStoredOAuthSession() : current;
 }
 
+function pickBestOAuthThumbnail(thumbnails: any): string | undefined {
+	if (!thumbnails || typeof thumbnails !== 'object') return undefined;
+	return (
+		thumbnails.maxres?.url ||
+		thumbnails.standard?.url ||
+		thumbnails.high?.url ||
+		thumbnails.medium?.url ||
+		thumbnails.default?.url
+	);
+}
+
 export async function fetchOAuthUserPlaylists(): Promise<BrowseItem[]> {
 	const session = getStoredOAuthSession();
 	if (!session?.accessToken) return [];
@@ -314,10 +325,7 @@ export async function fetchOAuthUserPlaylists(): Promise<BrowseItem[]> {
 			id: p.id.startsWith('VL') ? p.id : `VL${p.id}`,
 			title: p.snippet?.title || 'Untitled Playlist',
 			subtitle: `${p.contentDetails?.itemCount || 0} tracks`,
-			thumbnail:
-				p.snippet?.thumbnails?.high?.url ||
-				p.snippet?.thumbnails?.medium?.url ||
-				p.snippet?.thumbnails?.default?.url
+			thumbnail: pickBestOAuthThumbnail(p.snippet?.thumbnails)
 		}));
 
 		return [...baseItems, ...items];
@@ -368,11 +376,7 @@ export async function fetchOAuthPlaylistPage(id: string): Promise<PlaylistPage |
 					const videoId = item.id;
 					const songTitle = item.snippet?.title || 'Unknown Title';
 					const artist = item.snippet?.channelTitle || 'Unknown Artist';
-					const thumb =
-						item.snippet?.thumbnails?.maxres?.url ||
-						item.snippet?.thumbnails?.high?.url ||
-						item.snippet?.thumbnails?.medium?.url ||
-						item.snippet?.thumbnails?.default?.url;
+					const thumb = pickBestOAuthThumbnail(item.snippet?.thumbnails);
 
 					return {
 						video_id: videoId,
@@ -381,7 +385,7 @@ export async function fetchOAuthPlaylistPage(id: string): Promise<PlaylistPage |
 						artist_id: item.snippet?.channelId,
 						thumbnail: thumb || (videoId ? `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg` : undefined),
 						duration: parseIsoDuration(item.contentDetails?.duration),
-						rating: 'LIKE' as const
+						rating: 'like' as const
 					};
 				})
 				.filter((s: SongItem) => !!s.video_id && s.title !== 'Private video' && s.title !== 'Deleted video');
@@ -414,12 +418,15 @@ export async function fetchOAuthPlaylistPage(id: string): Promise<PlaylistPage |
 
 		let title = 'Playlist';
 		let description: string | undefined = undefined;
+		let plThumbnail: string | undefined = undefined;
 		if (plInfoRes && plInfoRes.ok) {
 			const plInfoData = await plInfoRes.json().catch(() => null);
-			if (plInfoData?.items?.[0]?.snippet?.title) {
-				title = plInfoData.items[0].snippet.title;
-				description = plInfoData.items[0].snippet.description;
+			const snippet = plInfoData?.items?.[0]?.snippet;
+			if (snippet?.title) {
+				title = snippet.title;
+				description = snippet.description;
 			}
+			plThumbnail = pickBestOAuthThumbnail(snippet?.thumbnails);
 		}
 
 		const data = await itemsRes.json();
@@ -428,10 +435,7 @@ export async function fetchOAuthPlaylistPage(id: string): Promise<PlaylistPage |
 				const videoId = item.contentDetails?.videoId || item.snippet?.resourceId?.videoId;
 				const songTitle = item.snippet?.title || 'Unknown Title';
 				const artist = item.snippet?.videoOwnerChannelTitle || item.snippet?.channelTitle || 'Unknown Artist';
-				const thumb =
-					item.snippet?.thumbnails?.high?.url ||
-					item.snippet?.thumbnails?.medium?.url ||
-					item.snippet?.thumbnails?.default?.url;
+				const thumb = pickBestOAuthThumbnail(item.snippet?.thumbnails);
 
 				return {
 					video_id: videoId,
@@ -449,7 +453,7 @@ export async function fetchOAuthPlaylistPage(id: string): Promise<PlaylistPage |
 			title,
 			description,
 			subtitle: `${items.length} songs`,
-			thumbnail: items[0]?.thumbnail,
+			thumbnail: plThumbnail || items[0]?.thumbnail,
 			items,
 			continuation: data.nextPageToken ? `oauth:${cleanId}:${data.nextPageToken}` : undefined,
 			owned: true,
@@ -481,11 +485,7 @@ export async function fetchOAuthPlaylistContinuation(
 					const videoId = item.id;
 					const songTitle = item.snippet?.title || 'Unknown Title';
 					const artist = item.snippet?.channelTitle || 'Unknown Artist';
-					const thumb =
-						item.snippet?.thumbnails?.maxres?.url ||
-						item.snippet?.thumbnails?.high?.url ||
-						item.snippet?.thumbnails?.medium?.url ||
-						item.snippet?.thumbnails?.default?.url;
+					const thumb = pickBestOAuthThumbnail(item.snippet?.thumbnails);
 
 					return {
 						video_id: videoId,
@@ -494,7 +494,7 @@ export async function fetchOAuthPlaylistContinuation(
 						artist_id: item.snippet?.channelId,
 						thumbnail: thumb || (videoId ? `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg` : undefined),
 						duration: parseIsoDuration(item.contentDetails?.duration),
-						rating: 'LIKE' as const
+						rating: 'like' as const
 					};
 				})
 				.filter((s: SongItem) => !!s.video_id && s.title !== 'Private video' && s.title !== 'Deleted video');

@@ -11,6 +11,7 @@ import {
 	ytmSearchSongs,
 	ytmSearchAll,
 	ytmGetHome,
+	ytmGetHomeMore,
 	ytmGetAlbum,
 	ytmGetArtist,
 	ytmGetPlaylist,
@@ -830,8 +831,11 @@ export async function handleWebInvoke<T>(cmd: string, args?: Record<string, any>
 			}
 		}
 
-		case 'get_home_more':
-			return { chips: [], sections: [] } as unknown as T;
+		case 'get_home_more': {
+			const token = args?.token as string | undefined;
+			if (!token) return { chips: [], sections: [] } as unknown as T;
+			return (await ytmGetHomeMore(token)) as unknown as T;
+		}
 
 		case 'search': {
 			try {
@@ -883,10 +887,12 @@ export async function handleWebInvoke<T>(cmd: string, args?: Record<string, any>
 				const isLiked = cleanId === 'LM' || cleanId === 'LL' || cleanId === 'VLLM' || cleanId === 'FEmusic_liked_videos';
 				const isUserPlaylist = cleanId.startsWith('PL');
 				const oauthSession = getStoredOAuthSession();
+				const hasCookie =
+					typeof localStorage !== 'undefined' && !!localStorage.getItem('nocturne_ytm_cookie');
 
-				// Fast path: for liked music or user playlists when logged in with OAuth,
-				// fetch directly from YouTube Data API v3 without waiting for InnerTube to time out
-				if (oauthSession && (isLiked || isUserPlaylist)) {
+				// Fast path: when signed in with OAuth only (no YTM cookie), fetch Liked Music
+				// or user playlists directly from YouTube Data API v3.
+				if (oauthSession && !hasCookie && (isLiked || isUserPlaylist)) {
 					try {
 						const oauthPl = await fetchOAuthPlaylistPage(id);
 						if (oauthPl && oauthPl.items.length > 0) return oauthPl as unknown as T;
